@@ -1,0 +1,51 @@
+schema_version = "1.3"
+# TODO: Exclude unnecessary files or replace /app with smaller paths.
+# Review every exclusion: retain source, Git metadata, dependencies and build
+# outputs when the verifier needs them. Patterns match at any depth.
+artifacts = [{source = "/app", destination = "workspace", exclude = [".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "node_modules", ".vs", ".gradle", ".m2", ".phpunit.cache", "target", ".dart_tool", ".zig-cache", ".build"]}]
+
+[task]
+name = "g2i/scoped-script-security-plugin"
+description = "TODO: Describe the requested change."
+authors = [{name = "Anand Vijayachandran"}]
+keywords = ["java"]
+
+[metadata]
+task_id = "scoped-script-security-plugin"
+display_title = "Scoped Script Security Plugin1"
+display_description = "TODO: Describe the task."
+original_title = "Scoped Script Security Plugin1"
+category = "feature"
+language = "java"
+repository_url = "https://github.com/jenkinsci/script-security-plugin"
+upstream_license = "MIT"
+base_commit_hash = "dd9b8bbf717d49e6995629d8067d3b0fd600452b"
+task_type = "long_horizon_swe"
+domain = ""
+
+
+[agent]
+timeout_sec = 36000.0
+network_mode = "no-network"
+
+[environment]
+docker_image = ""
+build_timeout_sec = 1800.0
+cpus = 2
+memory_mb = 4096
+# For Campaign 1 delivery, keep memory_mb + storage_mb at or below 38912.
+storage_mb = 20480 # 20 GiB. Adjust for your task.
+network_mode = "no-network"
+
+[verifier]
+timeout_sec = 1800.0
+environment_mode = "separate"
+network_mode = "no-network"
+
+[verifier.environment]
+docker_image = ""
+cpus = 2
+memory_mb = 4096
+# For Campaign 1 delivery, keep memory_mb + storage_mb at or below 38912.
+storage_mb = 20480 # 20 GiB. Adjust for your task.
+network_mode = "no-network"

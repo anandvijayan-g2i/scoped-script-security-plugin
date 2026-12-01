@@ -1,0 +1,1065 @@
+diff --git a/src/main/java/org/jenkinsci/plugins/scriptsecurity/sandbox/groovy/GroovySandbox.java b/src/main/java/org/jenkinsci/plugins/scriptsecurity/sandbox/groovy/GroovySandbox.java
+index 2ef15e7..f727da0 100644
+--- a/src/main/java/org/jenkinsci/plugins/scriptsecurity/sandbox/groovy/GroovySandbox.java
++++ b/src/main/java/org/jenkinsci/plugins/scriptsecurity/sandbox/groovy/GroovySandbox.java
+@@ -38,6 +38,7 @@ import hudson.ExtensionList;
+ import hudson.model.RootAction;
+ import hudson.model.TaskListener;
+ import hudson.util.FormValidation;
++import jenkins.model.Jenkins;
+ import java.lang.reflect.InvocationTargetException;
+ import java.lang.reflect.Method;
+ import java.net.MalformedURLException;
+@@ -128,13 +129,14 @@ public final class GroovySandbox {
+         GroovyInterceptor sandbox = new SandboxInterceptor(whitelist());
+         ApprovalContext _context = context != null ? context : ApprovalContext.create();
+         sandbox.register();
++        ScriptApproval.pushSandboxItem(_context.getItemName());
+         ScriptApproval.pushRegistrationCallback(x -> {
+             if (ExtensionList.lookup(RootAction.class).get(ScriptApproval.class) == null) {
+                 return; // running in unit test, ignore
+             }
+             String signature = x.getSignature();
+             if (!StaticWhitelist.isPermanentlyBlacklisted(signature)) {
+-                ScriptApproval.get().accessRejected(x, _context);
++                ScriptApproval.get().accessRejected(x, rejectionContext(_context));
+             }
+             if (listener != null) {
+                 ScriptApprovalNote.print(listener, x);
+@@ -143,9 +145,26 @@ public final class GroovySandbox {
+         return () -> {
+             sandbox.unregister();
+             ScriptApproval.popRegistrationCallback();
++            ScriptApproval.popSandboxItem();
+         };
+     }
+ 
++    /**
++     * Fills in the item and user of a rejected call when the caller did not supply them,
++     * so that administrators can see where an out-of-scope call came from.
++     */
++    private static ApprovalContext rejectionContext(ApprovalContext context) {
++        ApprovalContext c = context;
++        if (c.getItemName() == null) {
++            c = c.withItemName(ScriptApproval.currentSandboxItem());
++        }
++        if (c.getUser() == null) {
++            // withUser ignores SYSTEM
++            c = c.withUser(Jenkins.getAuthentication2().getName());
++        }
++        return c;
++    }
++
+     /**
+      * Handle for exiting the dynamic scope of the Groovy sandbox.
+      * @see #enter
+diff --git a/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ApprovalContext.java b/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ApprovalContext.java
+index 240a8ff..4c2e21a 100644
+--- a/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ApprovalContext.java
++++ b/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ApprovalContext.java
+@@ -100,6 +100,22 @@ public final class ApprovalContext {
+      * If not null, any previous approval of the same kind with the same key will be canceled and replaced by this one.
+      * Only considered for {@linkplain ScriptApproval#configuring whole-script approvals}, not {@linkplain ScriptApproval#accessRejected signature approvals} which are generic.
+      */
++    /**
++     * Full name of the associated item, if any, without looking the item up.
++     * Used by scoped signature approvals, which must work even if the item cannot be loaded.
++     */
++    public @CheckForNull String getItemName() {
++        return item;
++    }
++
++    /**
++     * Creates a context associated with an item identified only by its full name.
++     * @param itemFullName an {@link Item#getFullName}, or null to leave the context unchanged
++     */
++    public ApprovalContext withItemName(@CheckForNull String itemFullName) {
++        return itemFullName != null && !itemFullName.isEmpty() ? new ApprovalContext(user, itemFullName, key) : this;
++    }
++
+     public ApprovalContext withKey(@CheckForNull String key) {
+         return key != null ? new ApprovalContext(user, item, key) : this;
+     }
+diff --git a/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ScopedSignatureApproval.java b/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ScopedSignatureApproval.java
+new file mode 100644
+index 0000000..3a60c55
+--- /dev/null
++++ b/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ScopedSignatureApproval.java
+@@ -0,0 +1,275 @@
++/*
++ * The MIT License
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy
++ * of this software and associated documentation files (the "Software"), to deal
++ * in the Software without restriction, including without limitation the rights
++ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++ * copies of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++ * THE SOFTWARE.
++ */
++
++package org.jenkinsci.plugins.scriptsecurity.scripts;
++
++import edu.umd.cs.findbugs.annotations.CheckForNull;
++import edu.umd.cs.findbugs.annotations.NonNull;
++import hudson.security.ACL;
++import java.time.Instant;
++import java.util.Collection;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.Objects;
++import java.util.Set;
++import java.util.SortedSet;
++import java.util.TreeSet;
++import java.util.UUID;
++import org.jenkinsci.plugins.scriptsecurity.sandbox.whitelists.StaticWhitelist;
++import org.springframework.security.core.Authentication;
++import org.springframework.security.core.GrantedAuthority;
++
++/**
++ * A sandbox signature approval that only applies within a scope.
++ * <p>A scope is any combination of:
++ * <ul>
++ * <li>folders: item full names; the approval covers that item and every item below it;</li>
++ * <li>groups: Jenkins group names, matched against the authorities of the identity the script runs as;</li>
++ * <li>an expiry instant (UTC), after which the approval no longer applies.</li>
++ * </ul>
++ * Every qualifier that is set must match (AND). Several scoped approvals for the same signature are OR'ed.
++ */
++public final class ScopedSignatureApproval implements Comparable<ScopedSignatureApproval> {
++
++    /**
++     * Pseudo-group that {@link ACL#SYSTEM2} belongs to. SYSTEM belongs to no other group,
++     * so it only satisfies a group scope that lists this name explicitly.
++     */
++    public static final String SYSTEM_GROUP = ACL.SYSTEM_USERNAME;
++
++    private String id;
++    private String signature;
++    private TreeSet<String> folders;
++    private TreeSet<String> groups;
++    /** Epoch milliseconds, or null for no expiry. */
++    private Long expiresAt;
++    private String approvedBy;
++    private long approvedAt;
++
++    ScopedSignatureApproval(@NonNull String signature, @CheckForNull Collection<String> folders,
++                            @CheckForNull Collection<String> groups, @CheckForNull Instant expiresAt,
++                            @CheckForNull String approvedBy, @NonNull Instant approvedAt) {
++        this.id = UUID.randomUUID().toString();
++        this.signature = Objects.requireNonNull(signature);
++        this.folders = normalizeFolders(folders);
++        this.groups = normalizeGroups(groups);
++        this.expiresAt = expiresAt != null ? expiresAt.toEpochMilli() : null;
++        this.approvedBy = approvedBy;
++        this.approvedAt = approvedAt.toEpochMilli();
++    }
++
++    private Object readResolve() {
++        if (folders == null) {
++            folders = new TreeSet<>();
++        }
++        if (groups == null) {
++            groups = new TreeSet<>();
++        }
++        if (id == null) {
++            id = UUID.randomUUID().toString();
++        }
++        return this;
++    }
++
++    /** Stable identifier used to revoke or convert this approval. */
++    public @NonNull String getId() {
++        return id;
++    }
++
++    /** The signature, in {@link StaticWhitelist} format. */
++    public @NonNull String getSignature() {
++        return signature;
++    }
++
++    /** Normalized folder full names (no leading or trailing slash); empty means no folder restriction. */
++    public @NonNull SortedSet<String> getFolders() {
++        return Collections.unmodifiableSortedSet(folders);
++    }
++
++    /** Group names; empty means no group restriction. */
++    public @NonNull SortedSet<String> getGroups() {
++        return Collections.unmodifiableSortedSet(groups);
++    }
++
++    /** Expiry instant, or null if this approval never expires. */
++    public @CheckForNull Instant getExpiresAt() {
++        return expiresAt != null ? Instant.ofEpochMilli(expiresAt) : null;
++    }
++
++    /** User ID of the administrator who created the approval (or {@code SYSTEM}). */
++    public @CheckForNull String getApprovedBy() {
++        return approvedBy;
++    }
++
++    public @NonNull Instant getApprovedAt() {
++        return Instant.ofEpochMilli(approvedAt);
++    }
++
++    /** Whether the signature is on the built-in blacklist of dangerous signatures. */
++    public boolean isDangerous() {
++        return StaticWhitelist.isBlacklisted(signature);
++    }
++
++    /** Whether the approval is expired at the given instant. An approval is expired once {@code now >= expiresAt}. */
++    public boolean isExpired(@NonNull Instant now) {
++        return expiresAt != null && now.toEpochMilli() >= expiresAt;
++    }
++
++    /** Whether the approval is expired now, according to {@link ScriptApproval#now}. */
++    public boolean isExpired() {
++        return isExpired(ScriptApproval.now());
++    }
++
++    /**
++     * Checks whether this approval applies to a call made in the given context.
++     * @param itemFullName full name of the item the script belongs to, or null if unknown
++     * @param authentication identity the script runs as, or null if unknown
++     * @param now the current instant
++     */
++    public boolean matches(@CheckForNull String itemFullName, @CheckForNull Authentication authentication, @NonNull Instant now) {
++        if (isExpired(now)) {
++            return false;
++        }
++        if (!folders.isEmpty() && !matchesFolder(itemFullName)) {
++            return false;
++        }
++        if (!groups.isEmpty() && Collections.disjoint(groupsOf(authentication), groups)) {
++            return false;
++        }
++        return true;
++    }
++
++    private boolean matchesFolder(@CheckForNull String itemFullName) {
++        if (itemFullName == null || itemFullName.isEmpty()) {
++            return false;
++        }
++        for (String folder : folders) {
++            if (itemFullName.equals(folder) || itemFullName.startsWith(folder + "/")) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Group names an identity belongs to for the purpose of scope matching.
++     * {@link ACL#SYSTEM2} belongs only to {@link #SYSTEM_GROUP}.
++     */
++    static @NonNull Set<String> groupsOf(@CheckForNull Authentication authentication) {
++        if (authentication == null) {
++            return Collections.emptySet();
++        }
++        if (ACL.SYSTEM_USERNAME.equals(authentication.getName())) {
++            return Collections.singleton(SYSTEM_GROUP);
++        }
++        Set<String> names = new HashSet<>();
++        for (GrantedAuthority ga : authentication.getAuthorities()) {
++            String a = ga.getAuthority();
++            if (a != null && !SYSTEM_GROUP.equals(a)) {
++                names.add(a);
++            }
++        }
++        return names;
++    }
++
++    static @NonNull TreeSet<String> normalizeFolders(@CheckForNull Collection<String> raw) {
++        TreeSet<String> result = new TreeSet<>();
++        if (raw == null) {
++            return result;
++        }
++        for (String f : raw) {
++            if (f == null) {
++                continue;
++            }
++            String n = f.trim();
++            while (n.startsWith("/")) {
++                n = n.substring(1);
++            }
++            while (n.endsWith("/")) {
++                n = n.substring(0, n.length() - 1);
++            }
++            if (n.isEmpty()) {
++                continue;
++            }
++            for (String segment : n.split("/", -1)) {
++                if (segment.trim().isEmpty()) {
++                    throw new IllegalArgumentException("Invalid folder path: '" + f + "'");
++                }
++            }
++            result.add(n);
++        }
++        return result;
++    }
++
++    static @NonNull TreeSet<String> normalizeGroups(@CheckForNull Collection<String> raw) {
++        TreeSet<String> result = new TreeSet<>();
++        if (raw == null) {
++            return result;
++        }
++        for (String g : raw) {
++            if (g == null) {
++                continue;
++            }
++            String n = g.trim();
++            if (!n.isEmpty()) {
++                result.add(n);
++            }
++        }
++        return result;
++    }
++
++    // Jelly helpers
++
++    public @NonNull String getFoldersAsString() {
++        return folders.isEmpty() ? "(any)" : String.join(", ", folders);
++    }
++
++    public @NonNull String getGroupsAsString() {
++        return groups.isEmpty() ? "(any)" : String.join(", ", groups);
++    }
++
++    public @NonNull String getExpiresAtAsString() {
++        return expiresAt == null ? "never" : Instant.ofEpochMilli(expiresAt).toString();
++    }
++
++    public @NonNull String getApprovedAtAsString() {
++        return Instant.ofEpochMilli(approvedAt).toString();
++    }
++
++    @Override public int compareTo(ScopedSignatureApproval o) {
++        int c = signature.compareTo(o.signature);
++        return c != 0 ? c : id.compareTo(o.id);
++    }
++
++    @Override public boolean equals(Object o) {
++        return o instanceof ScopedSignatureApproval && ((ScopedSignatureApproval) o).id.equals(id);
++    }
++
++    @Override public int hashCode() {
++        return id.hashCode();
++    }
++
++    @Override public String toString() {
++        return "ScopedSignatureApproval[" + signature + ", folders=" + folders + ", groups=" + groups
++                + ", expiresAt=" + getExpiresAtAsString() + "]";
++    }
++}
+diff --git a/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval.java b/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval.java
+index b4ded22..870b4a6 100644
+--- a/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval.java
++++ b/src/main/java/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval.java
+@@ -26,6 +26,10 @@ package org.jenkinsci.plugins.scriptsecurity.scripts;
+ 
+ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+ import hudson.model.BallColor;
++import hudson.model.Executor;
++import hudson.model.Queue;
++import hudson.model.Run;
++import hudson.model.User;
+ import hudson.model.Descriptor;
+ import hudson.model.PageDecorator;
+ import jenkins.model.GlobalConfiguration;
+@@ -54,6 +58,19 @@ import java.io.IOException;
+ import java.io.InputStream;
+ import java.net.URL;
+ import java.nio.charset.StandardCharsets;
++import java.lang.reflect.Constructor;
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++import java.time.Clock;
++import java.time.Instant;
++import java.time.LocalDateTime;
++import java.time.ZoneOffset;
++import java.time.format.DateTimeParseException;
++import java.util.ArrayDeque;
++import java.util.Arrays;
++import java.util.Collection;
++import java.util.Collections;
++import java.util.Deque;
+ import java.security.DigestInputStream;
+ import java.security.MessageDigest;
+ import java.security.NoSuchAlgorithmException;
+@@ -86,8 +103,10 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
+ import org.kohsuke.stapler.DataBoundConstructor;
+ import org.kohsuke.stapler.DataBoundSetter;
+ import org.kohsuke.stapler.QueryParameter;
++import org.kohsuke.stapler.StaplerResponse2;
+ import org.kohsuke.stapler.bind.JavaScriptMethod;
+ import org.kohsuke.stapler.verb.POST;
++import org.springframework.security.core.Authentication;
+ 
+ /**
+  * Manages approved scripts.
+@@ -136,6 +155,7 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+         XSTREAM2.alias("pendingScript", PendingScript.class);
+         XSTREAM2.alias("pendingSignature", PendingSignature.class);
+         XSTREAM2.alias("pendingClasspathEntry", PendingClasspathEntry.class);
++        XSTREAM2.alias("scopedSignatureApproval", ScopedSignatureApproval.class);
+     }
+ 
+     @Override
+@@ -285,6 +305,9 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+     /** All external classpath entries allowed used for scripts. */
+     private /*final*/ TreeSet<ApprovedClasspathEntry> approvedClasspathEntries;
+ 
++    /** Sandbox signatures approved only within a scope (folders, groups, expiry). */
++    private /*final*/ List<ScopedSignatureApproval> scopedApprovedSignatures;
++
+     /** when this mode is enabled, the full logic for accepting/rejecting scripts will be hidden */
+     private boolean forceSandbox;
+ 
+@@ -530,6 +553,9 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+     public synchronized void load() {
+         clear();
+         super.load();
++        if (scopedApprovedSignatures == null) {
++            scopedApprovedSignatures = new ArrayList<>();
++        }
+         // Check for loaded class directories
+         boolean changed = false;
+         int dcp = 0;
+@@ -581,6 +607,12 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+         } else {
+             pendingClasspathEntries.clear();
+         }
++        /* null when loaded from a file written before scoped approvals existed */
++        if (scopedApprovedSignatures == null) {
++            scopedApprovedSignatures = new ArrayList<>();
++        } else {
++            scopedApprovedSignatures.clear();
++        }
+     }
+ 
+     @Restricted(NoExternalUse.class)
+@@ -623,7 +655,8 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+                approvedClasspathEntries.isEmpty() &&
+                pendingScripts.isEmpty() &&
+                pendingSignatures.isEmpty() &&
+-               pendingClasspathEntries.isEmpty();
++               pendingClasspathEntries.isEmpty() &&
++               scopedApprovedSignatures.isEmpty();
+     }
+ 
+     /**
+@@ -1047,7 +1080,9 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+         }
+         LOG.fine("resetting");
+         synchronized (instance) {
+-            instance.pendingDelegate = new AclAwareWhitelist(new StaticWhitelist(approvedSignatures), new StaticWhitelist(aclApprovedSignatures));
++            instance.pendingDelegate = new ProxyWhitelist(
++                    new AclAwareWhitelist(new StaticWhitelist(approvedSignatures), new StaticWhitelist(aclApprovedSignatures)),
++                    new ScopedWhitelist(scopedApprovedSignatures));
+         }
+     }
+ 
+@@ -1068,6 +1103,410 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+ 
+     }
+ 
++    // ---------------------------------------------------------------------------------------------
++    // Scoped signature approvals
++    // ---------------------------------------------------------------------------------------------
++
++    private static volatile Clock clock = Clock.systemUTC();
++
++    /**
++     * Replaces the clock used to evaluate expiry of scoped approvals.
++     * @param newClock a clock, or null to restore the system UTC clock
++     */
++    @Restricted(NoExternalUse.class) // tests
++    public static void useClock(@CheckForNull Clock newClock) {
++        clock = newClock != null ? newClock : Clock.systemUTC();
++    }
++
++    /** The current instant according to the (possibly injected) clock. */
++    @Restricted(NoExternalUse.class)
++    public static @NonNull Instant now() {
++        return clock.instant();
++    }
++
++    /** Items whose sandboxed scripts are running on this thread, innermost first. Empty strings mean "unknown". */
++    private static final ThreadLocal<Deque<String>> SANDBOX_ITEMS = ThreadLocal.withInitial(ArrayDeque::new);
++
++    /** Called by {@link GroovySandbox#enter}. */
++    @Restricted(NoExternalUse.class)
++    public static void pushSandboxItem(@CheckForNull String itemFullName) {
++        SANDBOX_ITEMS.get().push(itemFullName != null ? itemFullName : "");
++    }
++
++    /** Called when a {@link GroovySandbox.Scope} is closed. */
++    @Restricted(NoExternalUse.class)
++    public static void popSandboxItem() {
++        Deque<String> d = SANDBOX_ITEMS.get();
++        if (!d.isEmpty()) {
++            d.pop();
++        }
++        if (d.isEmpty()) {
++            SANDBOX_ITEMS.remove();
++        }
++    }
++
++    /**
++     * The item that the sandboxed script currently running on this thread belongs to.
++     * Uses the item from the innermost sandbox {@link ApprovalContext}; if there is none,
++     * the job of the build being run by the current {@link Executor}; otherwise null.
++     */
++    @Restricted(NoExternalUse.class)
++    public static @CheckForNull String currentSandboxItem() {
++        Deque<String> d = SANDBOX_ITEMS.get();
++        String top = d.peek();
++        if (top != null && !top.isEmpty()) {
++            return top;
++        }
++        Executor e = Executor.currentExecutor();
++        if (e != null) {
++            Queue.Executable x = e.getCurrentExecutable();
++            if (x instanceof Run) {
++                return ((Run<?, ?>) x).getParent().getFullName();
++            }
++        }
++        return null;
++    }
++
++    /**
++     * Approves a signature only within a scope.
++     * @param signature a signature in {@link StaticWhitelist} format
++     * @param folders item full names; the approval covers each item and its descendants (may be null or empty)
++     * @param groups Jenkins group names, or {@link ScopedSignatureApproval#SYSTEM_GROUP} (may be null or empty)
++     * @param expiresAt instant after which the approval no longer applies, or null for none
++     * @return the new approval
++     * @throws IllegalArgumentException if the signature is malformed or permanently blacklisted, a folder path is
++     *         invalid, no qualifier is given, or {@code expiresAt} is not in the future
++     */
++    public synchronized @NonNull ScopedSignatureApproval approveSignatureWithScope(@NonNull String signature,
++            @CheckForNull Collection<String> folders, @CheckForNull Collection<String> groups,
++            @CheckForNull Instant expiresAt) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        if (signature == null || signature.trim().isEmpty()) {
++            throw new IllegalArgumentException("A signature is required");
++        }
++        String sig = signature.trim();
++        try {
++            StaticWhitelist.parse(sig);
++        } catch (IOException x) {
++            throw new IllegalArgumentException("Malformed signature: " + sig, x);
++        }
++        if (StaticWhitelist.isPermanentlyBlacklisted(sig)) {
++            throw new IllegalArgumentException("Signature can never be approved: " + sig);
++        }
++        Instant now = now();
++        if (expiresAt != null && !expiresAt.isAfter(now)) {
++            throw new IllegalArgumentException("Expiry must be in the future: " + expiresAt);
++        }
++        User u = User.current();
++        String approvedBy = u != null ? u.getId() : Jenkins.getAuthentication2().getName();
++        ScopedSignatureApproval approval = new ScopedSignatureApproval(sig, folders, groups, expiresAt, approvedBy, now);
++        if (approval.getFolders().isEmpty() && approval.getGroups().isEmpty() && approval.getExpiresAt() == null) {
++            throw new IllegalArgumentException("A scoped approval needs at least one folder, group or expiry");
++        }
++        pendingSignatures.remove(new PendingSignature(sig, false, ApprovalContext.create()));
++        scopedApprovedSignatures.add(approval);
++        save();
++        configurationChanged();
++        return approval;
++    }
++
++    /** All scoped approvals, active and expired, sorted by signature. */
++    public synchronized @NonNull List<ScopedSignatureApproval> getScopedApprovedSignatures() {
++        List<ScopedSignatureApproval> r = new ArrayList<>(scopedApprovedSignatures);
++        Collections.sort(r);
++        return r;
++    }
++
++    /**
++     * Removes one scoped approval. Global approvals are not affected.
++     * @return true if an approval with that ID existed
++     */
++    public synchronized boolean revokeScopedSignatureApproval(@NonNull String id) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        boolean removed = scopedApprovedSignatures.removeIf(a -> a.getId().equals(id));
++        if (removed) {
++            save();
++            configurationChanged();
++        }
++        return removed;
++    }
++
++    /**
++     * Replaces one scoped approval with a global approval of the same signature.
++     * @return true if an approval with that ID existed
++     */
++    public synchronized boolean convertScopedSignatureApprovalToGlobal(@NonNull String id) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        ScopedSignatureApproval found = null;
++        for (ScopedSignatureApproval a : scopedApprovedSignatures) {
++            if (a.getId().equals(id)) {
++                found = a;
++                break;
++            }
++        }
++        if (found == null) {
++            return false;
++        }
++        scopedApprovedSignatures.remove(found);
++        approvedSignatures.add(found.getSignature());
++        pendingSignatures.remove(new PendingSignature(found.getSignature(), false, ApprovalContext.create()));
++        save();
++        configurationChanged();
++        return true;
++    }
++
++    /**
++     * Removes every expired scoped approval.
++     * @return how many were removed
++     */
++    public synchronized int removeExpiredScopedSignatureApprovals() throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        Instant now = now();
++        int before = scopedApprovedSignatures.size();
++        scopedApprovedSignatures.removeIf(a -> a.isExpired(now));
++        int removed = before - scopedApprovedSignatures.size();
++        if (removed > 0) {
++            save();
++            configurationChanged();
++        }
++        return removed;
++    }
++
++    /** Splits a comma- or newline-separated UI field. Spaces inside an entry are kept, since item names may contain them. */
++    static @NonNull List<String> splitList(@CheckForNull String raw) {
++        if (raw == null) {
++            return Collections.emptyList();
++        }
++        List<String> r = new ArrayList<>();
++        for (String part : raw.split("[,\\r\\n]+")) {
++            String t = part.trim();
++            if (!t.isEmpty()) {
++                r.add(t);
++            }
++        }
++        return r;
++    }
++
++    /**
++     * Parses an expiry from the UI: blank for none, an ISO-8601 instant such as {@code 2030-01-31T12:00:00Z},
++     * or a local date-time such as {@code 2030-01-31T12:00} (as sent by {@code datetime-local} inputs) interpreted as UTC.
++     */
++    static @CheckForNull Instant parseExpiry(@CheckForNull String raw) {
++        if (raw == null || raw.trim().isEmpty()) {
++            return null;
++        }
++        String t = raw.trim();
++        try {
++            return Instant.parse(t);
++        } catch (DateTimeParseException x) {
++            try {
++                return LocalDateTime.parse(t).toInstant(ZoneOffset.UTC);
++            } catch (DateTimeParseException x2) {
++                throw new IllegalArgumentException("Unparseable expiry (use yyyy-MM-ddTHH:mm in UTC): " + t, x2);
++            }
++        }
++    }
++
++    private static void writeJson(StaplerResponse2 rsp, int status, JSONObject body) throws IOException {
++        rsp.setStatus(status);
++        rsp.setContentType("application/json;charset=UTF-8");
++        rsp.getWriter().print(body.toString());
++    }
++
++    private static JSONObject toJson(ScopedSignatureApproval a) {
++        JSONObject o = new JSONObject();
++        o.put("id", a.getId());
++        o.put("signature", a.getSignature());
++        o.put("folders", JSONArray.fromObject(new ArrayList<>(a.getFolders())));
++        o.put("groups", JSONArray.fromObject(new ArrayList<>(a.getGroups())));
++        Instant exp = a.getExpiresAt();
++        o.put("expiresAt", exp != null ? (Object) exp.toString() : net.sf.json.JSONNull.getInstance());
++        o.put("expired", a.isExpired());
++        o.put("dangerous", a.isDangerous());
++        o.put("approvedBy", a.getApprovedBy());
++        o.put("approvedAt", a.getApprovedAt().toString());
++        return o;
++    }
++
++    /**
++     * HTTP API: {@code POST scriptApproval/scopedApprove} with form parameters {@code signature}, {@code folders},
++     * {@code groups} (comma- or newline-separated) and {@code expiresAt} (ISO-8601, UTC). 200 with {@code {"id":...}}
++     * on success, 400 with {@code {"error":...}} on invalid input.
++     */
++    @POST
++    public void doScopedApprove(StaplerResponse2 rsp, @QueryParameter String signature, @QueryParameter String folders,
++                                @QueryParameter String groups, @QueryParameter String expiresAt) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        JSONObject body = new JSONObject();
++        try {
++            ScopedSignatureApproval a = approveSignatureWithScope(signature, splitList(folders), splitList(groups), parseExpiry(expiresAt));
++            body.put("id", a.getId());
++            writeJson(rsp, 200, body);
++        } catch (IllegalArgumentException x) {
++            body.put("error", x.getMessage());
++            writeJson(rsp, 400, body);
++        }
++    }
++
++    /** HTTP API: {@code GET scriptApproval/scopedApprovals}, every scoped approval (active and expired). */
++    public void doScopedApprovals(StaplerResponse2 rsp) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        JSONArray arr = new JSONArray();
++        for (ScopedSignatureApproval a : getScopedApprovedSignatures()) {
++            arr.add(toJson(a));
++        }
++        JSONObject body = new JSONObject();
++        body.put("approvals", arr);
++        writeJson(rsp, 200, body);
++    }
++
++    /** HTTP API: {@code POST scriptApproval/revokeScopedApproval?id=...}; 404 if unknown. */
++    @POST
++    public void doRevokeScopedApproval(StaplerResponse2 rsp, @QueryParameter String id) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        boolean ok = id != null && revokeScopedSignatureApproval(id);
++        writeJson(rsp, ok ? 200 : 404, scopedResult(ok ? null : "No such scoped approval: " + id));
++    }
++
++    /** HTTP API: {@code POST scriptApproval/convertScopedApproval?id=...}; 404 if unknown. */
++    @POST
++    public void doConvertScopedApproval(StaplerResponse2 rsp, @QueryParameter String id) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        boolean ok = id != null && convertScopedSignatureApprovalToGlobal(id);
++        writeJson(rsp, ok ? 200 : 404, scopedResult(ok ? null : "No such scoped approval: " + id));
++    }
++
++    private static JSONObject scopedResult(@CheckForNull String error) {
++        JSONObject r = new JSONObject();
++        r.put("ok", error == null);
++        if (error != null) {
++            r.put("error", error);
++        }
++        return r;
++    }
++
++    @Restricted(NoExternalUse.class) // for use from AJAX
++    @JavaScriptMethod public JSONObject scopedApproveSignature(String signature, String folders, String groups, String expiresAt) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        try {
++            approveSignatureWithScope(signature, splitList(folders), splitList(groups), parseExpiry(expiresAt));
++            return scopedResult(null);
++        } catch (IllegalArgumentException x) {
++            return scopedResult(x.getMessage());
++        }
++    }
++
++    @Restricted(NoExternalUse.class) // for use from AJAX
++    @JavaScriptMethod public JSONObject revokeScopedSignature(String id) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        return scopedResult(revokeScopedSignatureApproval(id) ? null : "No such scoped approval: " + id);
++    }
++
++    @Restricted(NoExternalUse.class) // for use from AJAX
++    @JavaScriptMethod public JSONObject convertScopedSignatureToGlobal(String id) throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        return scopedResult(convertScopedSignatureApprovalToGlobal(id) ? null : "No such scoped approval: " + id);
++    }
++
++    @Restricted(NoExternalUse.class) // for use from AJAX
++    @JavaScriptMethod public JSONObject removeExpiredScopedSignatures() throws IOException {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        removeExpiredScopedSignatureApprovals();
++        return scopedResult(null);
++    }
++
++    /**
++     * Permits a member only when one of the scoped approvals of a matching signature applies to the current call.
++     * Immutable snapshot; rebuilt by {@link #configurationChanged}. With no scoped approvals every check returns
++     * false immediately, so the cost for installations that do not use the feature is a single list size check.
++     */
++    static final class ScopedWhitelist extends Whitelist {
++
++        private static final class Entry {
++            final ScopedSignatureApproval approval;
++            final Whitelist whitelist;
++            Entry(ScopedSignatureApproval approval, Whitelist whitelist) {
++                this.approval = approval;
++                this.whitelist = whitelist;
++            }
++        }
++
++        private final Entry[] entries;
++
++        ScopedWhitelist(Collection<ScopedSignatureApproval> approvals) {
++            List<Entry> list = new ArrayList<>();
++            for (ScopedSignatureApproval a : approvals) {
++                try {
++                    list.add(new Entry(a, new StaticWhitelist(a.getSignature())));
++                } catch (IOException x) {
++                    LOG.log(Level.WARNING, "Ignoring malformed scoped signature approval: " + a.getSignature(), x);
++                }
++            }
++            entries = list.toArray(new Entry[0]);
++        }
++
++        private interface Check {
++            boolean permits(Whitelist w);
++        }
++
++        private boolean check(Check c) {
++            if (entries.length == 0) {
++                return false;
++            }
++            String item = null;
++            Authentication auth = null;
++            Instant now = null;
++            boolean contextResolved = false;
++            for (Entry e : entries) {
++                if (!c.permits(e.whitelist)) {
++                    continue;
++                }
++                if (!contextResolved) {
++                    item = currentSandboxItem();
++                    auth = Jenkins.getAuthentication2();
++                    now = now();
++                    contextResolved = true;
++                }
++                if (e.approval.matches(item, auth, now)) {
++                    return true;
++                }
++            }
++            return false;
++        }
++
++        @Override public boolean permitsMethod(@NonNull Method method, @NonNull Object receiver, @NonNull Object[] args) {
++            return check(w -> w.permitsMethod(method, receiver, args));
++        }
++
++        @Override public boolean permitsConstructor(@NonNull Constructor<?> constructor, @NonNull Object[] args) {
++            return check(w -> w.permitsConstructor(constructor, args));
++        }
++
++        @Override public boolean permitsStaticMethod(@NonNull Method method, @NonNull Object[] args) {
++            return check(w -> w.permitsStaticMethod(method, args));
++        }
++
++        @Override public boolean permitsFieldGet(@NonNull Field field, @NonNull Object receiver) {
++            return check(w -> w.permitsFieldGet(field, receiver));
++        }
++
++        @Override public boolean permitsFieldSet(@NonNull Field field, @NonNull Object receiver, @CheckForNull Object value) {
++            return check(w -> w.permitsFieldSet(field, receiver, value));
++        }
++
++        @Override public boolean permitsStaticFieldGet(@NonNull Field field) {
++            return check(w -> w.permitsStaticFieldGet(field));
++        }
++
++        @Override public boolean permitsStaticFieldSet(@NonNull Field field, @CheckForNull Object value) {
++            return check(w -> w.permitsStaticFieldSet(field, value));
++        }
++
++        @Override public String toString() {
++            return "ScopedWhitelist" + Arrays.toString(Arrays.stream(entries).map(e -> e.approval).toArray());
++        }
++    }
++
+     @Override public String getIconFileName() {
+         return null;
+     }
+@@ -1246,6 +1685,7 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+         approvedSignatures.clear();
+         aclApprovedSignatures.clear();
++        scopedApprovedSignatures.clear();
+         save();
+         // Should be [[], []] but still returning it for consistency with approve methods.
+         return reconfigure();
+@@ -1269,6 +1709,8 @@ public final class ScriptApproval extends GlobalConfiguration implements RootAct
+             }
+         }
+ 
++        scopedApprovedSignatures.removeIf(ScopedSignatureApproval::isDangerous);
++
+         save();
+         return reconfigure();
+     }
+diff --git a/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/index.jelly b/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/index.jelly
+index 8c56b0e..df8eb6f 100644
+--- a/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/index.jelly
++++ b/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/index.jelly
+@@ -77,6 +77,7 @@ THE SOFTWARE.
+                                 <j:if test="${!s.signature.startsWith('field')}">
+                                     <button data-signature="${s.signature}" data-hash="${s.hash}" class="acl-approve">Approve assuming permission check</button> /
+                                 </j:if>
++                                <button data-signature="${s.signature}" data-hash="${s.hash}" class="scoped-approve">Approve with scope</button> /
+                                 <button data-signature="${s.signature}" data-hash="${s.hash}" class="deny">Deny</button> signature
+                                 <st:include it="${s.context}" page="index.jelly"/>:
+                                 <code>${s.signature}</code>
+@@ -84,6 +85,27 @@ THE SOFTWARE.
+                                     <st:nbsp/><strong><font color="red">Approving this signature may introduce a security vulnerability! You are advised to deny it.</font></strong>
+                                 </j:if>
+                             </p>
++                            <div class="scoped-approve-form" id="sf-${s.hash}" style="display:none">
++                                <j:if test="${s.dangerous}">
++                                    <p><strong><font color="red">Approving this signature may introduce a security vulnerability, even within a scope! You are advised to deny it.</font></strong></p>
++                                </j:if>
++                                <p>
++                                    Folder paths (full names, comma-separated; each covers the item and everything below it):<br/>
++                                    <input type="text" name="folders" size="60" placeholder="team-a, org/payments"/>
++                                </p>
++                                <p>
++                                    Groups (comma-separated; use <code>SYSTEM</code> for builds running as SYSTEM):<br/>
++                                    <input type="text" name="groups" size="60" placeholder="devs, release-managers"/>
++                                </p>
++                                <p>
++                                    Expires at (UTC, optional):
++                                    <input type="datetime-local" name="expiresAt"/>
++                                </p>
++                                <p>
++                                    <button data-signature="${s.signature}" data-hash="${s.hash}" class="scoped-approve-submit">Approve with scope</button>
++                                    <st:nbsp/>At least one of folders, groups or expiry is required.
++                                </p>
++                            </div>
+                         </div>
+                     </j:forEach>
+                 </j:otherwise>
+@@ -106,6 +128,56 @@ THE SOFTWARE.
+                     <j:forEach var="line" items="${dangerousApprovedSignatures}">${line}<st:out value="&#10;"/></j:forEach>
+                 </textarea>
+             </j:if>
++            <div id="scopedApprovedSignatures-section">
++                <p>Signatures approved with a scope (a call is allowed if any one active entry matches; all of an entry's qualifiers must match):</p>
++                <j:set var="scopedApprovals" value="${it.scopedApprovedSignatures}"/>
++                <j:choose>
++                    <j:when test="${scopedApprovals.isEmpty()}">
++                        <p id="scopedApprovedSignatures-none">No scoped signature approvals.</p>
++                    </j:when>
++                    <j:otherwise>
++                        <table id="scopedApprovedSignatures" class="jenkins-table jenkins-table--small">
++                            <thead>
++                                <tr>
++                                    <th>Signature</th>
++                                    <th>Folders</th>
++                                    <th>Groups</th>
++                                    <th>Expires (UTC)</th>
++                                    <th>Status</th>
++                                    <th>Approved by</th>
++                                    <th>Approved at (UTC)</th>
++                                    <th><st:nbsp/></th>
++                                </tr>
++                            </thead>
++                            <tbody>
++                                <j:forEach var="a" items="${scopedApprovals}">
++                                    <tr id="sa-${a.id}" class="scoped-approval ${a.expired ? 'scoped-approval-expired' : 'scoped-approval-active'}">
++                                        <td>
++                                            <code>${a.signature}</code>
++                                            <j:if test="${a.dangerous}">
++                                                <br/><strong><font color="red">May have introduced a security vulnerability</font></strong>
++                                            </j:if>
++                                        </td>
++                                        <td>${a.foldersAsString}</td>
++                                        <td>${a.groupsAsString}</td>
++                                        <td>${a.expiresAtAsString}</td>
++                                        <td>${a.expired ? 'expired' : 'active'}</td>
++                                        <td>${a.approvedBy}</td>
++                                        <td>${a.approvedAtAsString}</td>
++                                        <td>
++                                            <button data-id="${a.id}" class="scoped-revoke">Revoke</button>
++                                            <button data-id="${a.id}" class="scoped-global">Approve globally</button>
++                                        </td>
++                                    </tr>
++                                </j:forEach>
++                            </tbody>
++                        </table>
++                        <p id="scopedApprovedSignatures-clear-expired">
++                            <button>Remove expired scoped approvals</button>
++                        </p>
++                    </j:otherwise>
++                </j:choose>
++            </div>
+             <p id="approvedSignatures-clear">
+                 You can also remove all previous signature approvals:
+                 <button>Clear Approvals</button>
+diff --git a/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/script-approval.js b/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/script-approval.js
+index 9ddf13a..66b8e59 100644
+--- a/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/script-approval.js
++++ b/src/main/resources/org/jenkinsci/plugins/scriptsecurity/scripts/ScriptApproval/script-approval.js
+@@ -36,6 +36,21 @@ function denySignature(signature, hash) {
+     mgr.denySignature(signature);
+     hideSignature(hash);
+ }
++function handleScopedResult(r) {
++    var result = r.responseObject();
++    if (result && result.ok) {
++        location.reload();
++    } else {
++        alert((result && result.error) ? result.error : 'Operation failed');
++    }
++}
++function scopedApproveSignature(signature, hash) {
++    var form = document.getElementById('sf-' + hash);
++    var folders = form.querySelector('input[name="folders"]').value;
++    var groups = form.querySelector('input[name="groups"]').value;
++    var expiresAt = form.querySelector('input[name="expiresAt"]').value;
++    mgr.scopedApproveSignature(signature, folders, groups, expiresAt, handleScopedResult);
++}
+ function clearApprovedSignatures() {
+     mgr.clearApprovedSignatures(function(r) {
+         updateApprovedSignatures(r);
+@@ -210,6 +225,42 @@ document.addEventListener('DOMContentLoaded', function() {
+         });
+     });
+ 
++    document.querySelectorAll('.s-context button.scoped-approve').forEach(function (button) {
++        button.addEventListener('click', function () {
++            var form = document.getElementById('sf-' + button.dataset.hash);
++            form.style.display = form.style.display === 'none' ? '' : 'none';
++        });
++    });
++
++    document.querySelectorAll('.scoped-approve-form button.scoped-approve-submit').forEach(function (button) {
++        button.addEventListener('click', function () {
++            scopedApproveSignature(button.dataset.signature, button.dataset.hash);
++        });
++    });
++
++    document.querySelectorAll('#scopedApprovedSignatures button.scoped-revoke').forEach(function (button) {
++        button.addEventListener('click', function () {
++            if (confirm('Revoke this scoped approval? Scripts relying on it will fail until it is approved again.')) {
++                mgr.revokeScopedSignature(button.dataset.id, handleScopedResult);
++            }
++        });
++    });
++
++    document.querySelectorAll('#scopedApprovedSignatures button.scoped-global').forEach(function (button) {
++        button.addEventListener('click', function () {
++            if (confirm('Approve this signature globally, for every script on this controller?')) {
++                mgr.convertScopedSignatureToGlobal(button.dataset.id, handleScopedResult);
++            }
++        });
++    });
++
++    const clearExpiredScopedButton = document.querySelector('#scopedApprovedSignatures-clear-expired button');
++    if (clearExpiredScopedButton) {
++        clearExpiredScopedButton.addEventListener('click', function () {
++            mgr.removeExpiredScopedSignatures(handleScopedResult);
++        });
++    }
++
+     const denySignatureButtons = document.querySelectorAll('.s-context button.deny');
+     denySignatureButtons.forEach(function (button) {
+         button.addEventListener('click', function () {

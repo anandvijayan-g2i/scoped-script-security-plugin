@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "must_tests": {
+      "type": "number",
+      "enum": [
+        0,
+        1
+      ]
+    },
+    "reward": {
+      "type": "number",
+      "enum": [
+        0,
+        1
+      ]
+    },
+    "nice_tests": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "must_rubrics": {
+      "type": "number",
+      "enum": [
+        0,
+        1
+      ]
+    },
+    "nice_rubrics": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    }
+  },
+  "required": [
+    "must_tests",
+    "reward"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "must_tests": {
+        "const": 1
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "reward": {
+        "const": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "reward": {
+        "const": 0
+      }
+    }
+  }
+}

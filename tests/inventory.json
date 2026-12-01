@@ -1,0 +1,285 @@
+{
+  "tests": [
+    {
+      "id": "unapproved_signature_rejected_and_list_empty",
+      "checks": "Without approvals the signature is rejected and the scoped list is empty.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L18: \"A call that no approval covers fails with the usual rejection\"; L29: GET /scriptApproval/scopedApprovals returns {\"approvals\": [ ... ]}."
+    },
+    {
+      "id": "folder_scope_covers_item_and_descendants_only",
+      "checks": "A folder approval covers the folder and its jobs; other folders and scripts with no item are rejected.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L10: \"It covers the named item and everything beneath it, but nothing above it.\"; L11: \"If no item can be determined, folder qualifiers never match.\""
+    },
+    {
+      "id": "folder_scope_does_not_match_lookalike_prefix",
+      "checks": "team-a does not cover team-ab (no plain string-prefix match).",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L10: \"A name must not match by plain string prefix, so `team-a` does not cover `team-ab`.\""
+    },
+    {
+      "id": "folder_scope_matches_nested_items_but_not_parents",
+      "checks": "org/payments covers its descendants but not its parent org.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L10: \"A folder qualifier lists item full names such as `team-a` or `org/payments`. It covers the named item and everything beneath it, but nothing above it.\""
+    },
+    {
+      "id": "folder_paths_are_normalized",
+      "checks": "Whitespace and leading/trailing slashes are stripped; comma and newline separators work.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L10: \"Surrounding whitespace and leading or trailing `/` are ignored\"; L28: folders/groups are \"comma- or newline-separated\"."
+    },
+    {
+      "id": "any_listed_folder_matches",
+      "checks": "A script in any one of the listed folders satisfies the folder qualifier.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L15: \"A script in any of the listed folders satisfies the folder qualifier\"."
+    },
+    {
+      "id": "folder_scope_applies_to_builds_of_jobs",
+      "checks": "A freestyle build's sandboxed script resolves its job through the executor.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L11: \"Failing that, it is the job whose build is running on the current executor thread.\""
+    },
+    {
+      "id": "group_scope_matches_identity_groups",
+      "checks": "A group approval follows the calling identity's groups, regardless of folder.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L12: \"It is checked against the groups of the identity the script runs as at the moment of the call.\""
+    },
+    {
+      "id": "any_listed_group_matches",
+      "checks": "An identity in any one of the listed groups satisfies the group qualifier.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L15: \"an identity in any of the listed groups satisfies the group qualifier\"."
+    },
+    {
+      "id": "system_does_not_satisfy_group_scope_unless_listed",
+      "checks": "SYSTEM matches no ordinary group (not even authenticated); listing SYSTEM matches SYSTEM only.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L13: \"SYSTEM has no ordinary groups, not even `authenticated`. It satisfies a group qualifier only when the list explicitly contains `SYSTEM`, and listing `SYSTEM` gives nothing to real users.\""
+    },
+    {
+      "id": "builds_run_as_system_by_default",
+      "checks": "Builds without a queue item authenticator run as SYSTEM for group matching.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L13: \"Builds without a queue item authenticator run as SYSTEM.\""
+    },
+    {
+      "id": "expiry_stops_approval_at_call_time_and_entry_stays_visible",
+      "checks": "The approval stops working once the instant passes, and the entry stays listed as expired.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L14: \"The approval stops working as soon as that instant is reached. This is checked on every call ... Expired approvals remain listed and are marked expired until an administrator removes them.\""
+    },
+    {
+      "id": "expiry_must_be_in_the_future",
+      "checks": "A past or unparseable expiry is refused with 400.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L14: \"An expiry that is not in the future, or that can't be parsed, is refused.\"; L28: \"Invalid input returns 400\"."
+    },
+    {
+      "id": "expiry_without_offset_is_utc",
+      "checks": "A date-time without an offset (datetime-local) is read as UTC.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L14: \"a date-time without an offset (what a `datetime-local` input sends) is read as UTC.\""
+    },
+    {
+      "id": "qualifiers_of_one_entry_must_all_match",
+      "checks": "Folder AND group AND expiry must all hold for one approval to apply.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L15: \"Every qualifier the approval sets must be satisfied for the approval to apply.\""
+    },
+    {
+      "id": "any_matching_entry_allows_the_call",
+      "checks": "Any one applicable approval allows the call.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L16: \"one signature may have several scoped approvals, and a call is allowed if any one of them applies.\""
+    },
+    {
+      "id": "scoped_approval_is_per_signature",
+      "checks": "A scoped approval covers only its own signature.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L16: \"A scoped approval covers only its own signature.\""
+    },
+    {
+      "id": "global_approval_wins_over_scoped",
+      "checks": "A global approval allows the call everywhere, whatever scoped approvals exist.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L17: \"A global approval of the same signature still allows the call everywhere, whatever scoped approvals exist.\""
+    },
+    {
+      "id": "scoped_approval_clears_pending_and_out_of_scope_call_requeues_with_where_and_who",
+      "checks": "Scoped approval clears pending; an out-of-scope call requeues with its job and user.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L18: \"the signature goes back to the pending list. That pending entry records the job and the user (not SYSTEM) behind the rejected call ... Granting a scoped approval removes the signature from the pending list\"."
+    },
+    {
+      "id": "requeued_build_call_records_job",
+      "checks": "A rejected call from a build records the build's job in the pending entry.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L18: \"That pending entry records the job and the user (not SYSTEM) behind the rejected call, even when the caller didn't supply them.\""
+    },
+    {
+      "id": "dangerous_signatures_can_be_scoped",
+      "checks": "Dangerous signatures can be scoped and are flagged as dangerous.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L19: \"Signatures the plugin flags as dangerous may be scoped, but the UI keeps showing its dangerous warning.\"; L29: entries include `dangerous`."
+    },
+    {
+      "id": "permanently_blacklisted_signatures_cannot_be_scoped",
+      "checks": "A never-approvable signature is refused with 400.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L19: \"Signatures that can never be approved stay unapprovable.\"; L28: \"Invalid input returns 400\"."
+    },
+    {
+      "id": "at_least_one_qualifier_is_required",
+      "checks": "Of the three optional qualifiers, at least one non-blank one is required.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L9: \"At least one qualifier must be given. A request with none, including one whose entries are all blank, is refused.\""
+    },
+    {
+      "id": "malformed_input_is_rejected",
+      "checks": "A malformed or blank signature, or a folder path like a//b, is refused with 400.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L10: \"a path with an empty segment such as `a//b` is refused\"; L28: \"Invalid input returns 400 with {\\\"error\\\": \\\"<message>\\\"}\"."
+    },
+    {
+      "id": "revoke_removes_only_that_entry",
+      "checks": "Revoke removes only that entry, leaves global approvals alone, and returns 404 for an unknown ID.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L20: \"Revoking a scoped approval removes only that entry, and global approvals are untouched ... Unknown IDs are reported as not found.\"; L30: \"404 for an unknown ID\"."
+    },
+    {
+      "id": "convert_makes_signature_global",
+      "checks": "Convert replaces the entry with a global approval; an unknown ID returns 404.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L20: \"Converting one replaces it with a global approval of its signature. Unknown IDs are reported as not found.\"; L30."
+    },
+    {
+      "id": "clear_approvals_also_clears_scoped",
+      "checks": "Clear Approvals also removes scoped approvals.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L21: \"The existing **Clear Approvals** action also removes all scoped approvals.\""
+    },
+    {
+      "id": "clear_dangerous_removes_only_dangerous_scoped",
+      "checks": "Clear only dangerous also removes dangerous scoped entries and keeps the rest.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L21: \"**Clear only dangerous Approvals** also removes scoped approvals of dangerous signatures.\""
+    },
+    {
+      "id": "scoped_approvals_survive_reload",
+      "checks": "Scoped approvals reload with the same ID, qualifiers and expiry.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L22: \"Scoped approvals are saved with the rest of the script-approval data and come back with the same IDs when that data is reloaded.\""
+    },
+    {
+      "id": "legacy_file_loads_unchanged",
+      "checks": "A pre-feature scriptApproval.xml loads unchanged and the feature still works after it.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L22: \"A `scriptApproval.xml` written before this feature loads unchanged.\""
+    },
+    {
+      "id": "only_administrators_can_manage_scoped_approvals",
+      "checks": "Non-admins get 403 on every endpoint; approvedBy records the admin.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L23: \"Only administrators can view or change scoped approvals.\"; L29: `approvedBy` is the \"user ID of the administrator\"."
+    },
+    {
+      "id": "mutating_endpoints_need_post_and_crumb",
+      "checks": "A POST without a crumb gets 403, a GET on a mutating endpoint does nothing, and nothing is created.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L23: \"Changes require POST with a valid CSRF crumb.\""
+    },
+    {
+      "id": "approval_page_offers_scoped_form_and_lists_entries",
+      "checks": "The page has the Approve with scope form (folders/groups/expiresAt) and lists entries with status, Revoke and Approve globally.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L31: \"every pending signature gets an **Approve with scope** control ... inputs are named `folders`, `groups` and `expiresAt` ... lists every scoped approval ... gives each one **Revoke** and **Approve globally** buttons.\""
+    },
+    {
+      "id": "regression_script_approval_test",
+      "checks": "All tests in ScriptApprovalTest pass: Existing approve, deny and clear flows on the approval page.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L33: \"The existing test suites must keep passing.\"; L5: \"without changing how global approvals behave\"."
+    },
+    {
+      "id": "regression_script_approval_loading_test",
+      "checks": "All tests in ScriptApprovalLoadingTest pass: Existing loading of scriptApproval.xml.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L33: \"The existing test suites must keep passing.\"; L5: \"without changing how global approvals behave\"."
+    },
+    {
+      "id": "regression_script_approval_save_test",
+      "checks": "All tests in ScriptApprovalSaveTest pass: Save counts on startup are unchanged.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L33: \"The existing test suites must keep passing.\"; L5: \"without changing how global approvals behave\"."
+    },
+    {
+      "id": "regression_script_approval_note_test",
+      "checks": "All tests in ScriptApprovalNoteTest pass: Approval notes in build logs.",
+      "tier": "nice",
+      "implicit": false,
+      "evidence": "instruction.md L33: \"The existing test suites must keep passing.\"; L5: \"without changing how global approvals behave\"."
+    },
+    {
+      "id": "regression_jcasc_test",
+      "checks": "All tests in JcascTest pass: JCasC import and an exact export match (no new configurable attributes).",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L33: \"The existing test suites must keep passing.\"; L5: \"without changing how global approvals behave\"."
+    },
+    {
+      "id": "regression_secure_groovy_script_test",
+      "checks": "All tests in SecureGroovyScriptTest pass: End-to-end sandbox behavior through GroovySandbox.enter.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L33: \"The existing test suites must keep passing.\"; L5: \"without changing how global approvals behave\"."
+    },
+    {
+      "id": "regression_sandbox_interceptor_test",
+      "checks": "All tests in SandboxInterceptorTest pass: Whitelist dispatch is unchanged.",
+      "tier": "must",
+      "implicit": false,
+      "evidence": "instruction.md L33: \"The existing test suites must keep passing.\"; L5: \"without changing how global approvals behave\"."
+    }
+  ],
+  "rubrics": []
+}

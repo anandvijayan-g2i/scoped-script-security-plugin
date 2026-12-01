@@ -1,0 +1,6 @@
+**/target
+**/jobs
+**/.local-run
+*.zip
+**/.vscode
+**__pycache__**

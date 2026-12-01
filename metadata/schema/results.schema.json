@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$"
+      },
+      "kind": {
+        "enum": [
+          "test",
+          "rubric"
+        ]
+      },
+      "tier": {
+        "enum": [
+          "must",
+          "nice"
+        ]
+      },
+      "passed": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "kind",
+      "tier",
+      "passed"
+    ],
+    "additionalProperties": false
+  }
+}

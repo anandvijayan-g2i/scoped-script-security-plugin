@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$"
+          },
+          "checks": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tier": {
+            "enum": [
+              "must",
+              "nice"
+            ]
+          },
+          "implicit": {
+            "type": "boolean"
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "checks",
+          "tier",
+          "implicit",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "contains": {
+        "properties": {
+          "tier": {
+            "const": "must"
+          }
+        }
+      }
+    },
+    "rubrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$"
+          },
+          "checks": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tier": {
+            "enum": [
+              "must",
+              "nice"
+            ]
+          },
+          "implicit": {
+            "type": "boolean"
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1
+          },
+          "criterion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pass_condition": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fail_condition": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_scope": {
+            "enum": [
+              "final_message",
+              "final_repository"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "checks",
+          "tier",
+          "implicit",
+          "evidence",
+          "criterion",
+          "pass_condition",
+          "fail_condition",
+          "evidence_scope"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "tier": {
+                  "const": "must"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "implicit": {
+                  "const": false
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "tests",
+    "rubrics"
+  ],
+  "additionalProperties": false
+}

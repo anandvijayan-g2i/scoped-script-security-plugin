@@ -1,0 +1,327 @@
+{
+  "task": "scoped-script-security-plugin",
+  "reward": "1 if every 'must' test passes and every test in each 'regression' class passes; otherwise 0. A listed test that does not run counts as a failure.",
+  "runner": "tests/grade.py builds the Maven -Dtest list from this file and grades the surefire reports.",
+  "tests": [
+    {
+      "id": "unapproved_signature_rejected_and_list_empty",
+      "kind": "must",
+      "area": "baseline",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "unapprovedSignatureRejectedAndListEmpty",
+      "checks": "Without approvals the signature is rejected and the scoped list is empty."
+    },
+    {
+      "id": "folder_scope_covers_item_and_descendants_only",
+      "kind": "must",
+      "area": "folder scope",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "folderScopeCoversItemAndDescendantsOnly",
+      "checks": "A folder approval covers the folder and its jobs; other folders and scripts with no item are rejected."
+    },
+    {
+      "id": "folder_scope_does_not_match_lookalike_prefix",
+      "kind": "must",
+      "area": "folder scope",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "folderScopeDoesNotMatchLookalikePrefix",
+      "checks": "team-a does not cover team-ab (no plain string-prefix match)."
+    },
+    {
+      "id": "folder_scope_matches_nested_items_but_not_parents",
+      "kind": "must",
+      "area": "folder scope",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "folderScopeMatchesNestedItemsButNotParents",
+      "checks": "org/payments covers its descendants but not its parent org."
+    },
+    {
+      "id": "folder_paths_are_normalized",
+      "kind": "must",
+      "area": "folder scope",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "folderPathsAreNormalized",
+      "checks": "Whitespace and leading/trailing slashes are stripped; comma and newline separators work."
+    },
+    {
+      "id": "any_listed_folder_matches",
+      "kind": "must",
+      "area": "matching inside one approval",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "anyListedFolderMatches",
+      "checks": "A script in any one of the listed folders satisfies the folder qualifier."
+    },
+    {
+      "id": "folder_scope_applies_to_builds_of_jobs",
+      "kind": "must",
+      "area": "item resolution",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "folderScopeAppliesToBuildsOfJobs",
+      "checks": "A freestyle build's sandboxed script resolves its job through the executor."
+    },
+    {
+      "id": "group_scope_matches_identity_groups",
+      "kind": "must",
+      "area": "group scope",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "groupScopeMatchesIdentityGroups",
+      "checks": "A group approval follows the calling identity's groups, regardless of folder."
+    },
+    {
+      "id": "any_listed_group_matches",
+      "kind": "must",
+      "area": "matching inside one approval",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "anyListedGroupMatches",
+      "checks": "An identity in any one of the listed groups satisfies the group qualifier."
+    },
+    {
+      "id": "system_does_not_satisfy_group_scope_unless_listed",
+      "kind": "must",
+      "area": "SYSTEM",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "systemDoesNotSatisfyGroupScopeUnlessListed",
+      "checks": "SYSTEM matches no ordinary group (not even authenticated); listing SYSTEM matches SYSTEM only."
+    },
+    {
+      "id": "builds_run_as_system_by_default",
+      "kind": "must",
+      "area": "SYSTEM",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "buildsRunAsSystemByDefault",
+      "checks": "Builds without a queue item authenticator run as SYSTEM for group matching."
+    },
+    {
+      "id": "expiry_stops_approval_at_call_time_and_entry_stays_visible",
+      "kind": "must",
+      "area": "expiry",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "expiryStopsApprovalAtCallTimeAndEntryStaysVisible",
+      "checks": "The approval stops working once the instant passes, and the entry stays listed as expired."
+    },
+    {
+      "id": "expiry_must_be_in_the_future",
+      "kind": "must",
+      "area": "expiry",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "expiryMustBeInTheFuture",
+      "checks": "A past or unparseable expiry is refused with 400."
+    },
+    {
+      "id": "expiry_without_offset_is_utc",
+      "kind": "must",
+      "area": "expiry",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "expiryWithoutOffsetIsUtc",
+      "checks": "A date-time without an offset (datetime-local) is read as UTC."
+    },
+    {
+      "id": "qualifiers_of_one_entry_must_all_match",
+      "kind": "must",
+      "area": "matching inside one approval",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "qualifiersOfOneEntryMustAllMatch",
+      "checks": "Folder AND group AND expiry must all hold for one approval to apply."
+    },
+    {
+      "id": "any_matching_entry_allows_the_call",
+      "kind": "must",
+      "area": "matching across approvals",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "anyMatchingEntryAllowsTheCall",
+      "checks": "Any one applicable approval allows the call."
+    },
+    {
+      "id": "scoped_approval_is_per_signature",
+      "kind": "must",
+      "area": "matching across approvals",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "scopedApprovalIsPerSignature",
+      "checks": "A scoped approval covers only its own signature."
+    },
+    {
+      "id": "global_approval_wins_over_scoped",
+      "kind": "must",
+      "area": "global wins",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "globalApprovalWinsOverScoped",
+      "checks": "A global approval allows the call everywhere, whatever scoped approvals exist."
+    },
+    {
+      "id": "scoped_approval_clears_pending_and_out_of_scope_call_requeues_with_where_and_who",
+      "kind": "must",
+      "area": "pending queue",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "scopedApprovalClearsPendingAndOutOfScopeCallRequeuesWithWhereAndWho",
+      "checks": "Scoped approval clears pending; an out-of-scope call requeues with its job and user."
+    },
+    {
+      "id": "requeued_build_call_records_job",
+      "kind": "must",
+      "area": "pending queue",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "requeuedBuildCallRecordsJob",
+      "checks": "A rejected call from a build records the build's job in the pending entry."
+    },
+    {
+      "id": "dangerous_signatures_can_be_scoped",
+      "kind": "must",
+      "area": "dangerous signatures",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "dangerousSignaturesCanBeScoped",
+      "checks": "Dangerous signatures can be scoped and are flagged as dangerous."
+    },
+    {
+      "id": "permanently_blacklisted_signatures_cannot_be_scoped",
+      "kind": "must",
+      "area": "dangerous signatures",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "permanentlyBlacklistedSignaturesCannotBeScoped",
+      "checks": "A never-approvable signature is refused with 400."
+    },
+    {
+      "id": "at_least_one_qualifier_is_required",
+      "kind": "must",
+      "area": "form validation",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "atLeastOneQualifierIsRequired",
+      "checks": "Of the three optional qualifiers, at least one non-blank one is required."
+    },
+    {
+      "id": "malformed_input_is_rejected",
+      "kind": "must",
+      "area": "form validation",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "malformedInputIsRejected",
+      "checks": "A malformed or blank signature, or a folder path like a//b, is refused with 400."
+    },
+    {
+      "id": "revoke_removes_only_that_entry",
+      "kind": "must",
+      "area": "revoke",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "revokeRemovesOnlyThatEntry",
+      "checks": "Revoke removes only that entry, leaves global approvals alone, and returns 404 for an unknown ID."
+    },
+    {
+      "id": "convert_makes_signature_global",
+      "kind": "must",
+      "area": "convert",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "convertMakesSignatureGlobal",
+      "checks": "Convert replaces the entry with a global approval; an unknown ID returns 404."
+    },
+    {
+      "id": "clear_approvals_also_clears_scoped",
+      "kind": "must",
+      "area": "clear",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "clearApprovalsAlsoClearsScoped",
+      "checks": "Clear Approvals also removes scoped approvals."
+    },
+    {
+      "id": "clear_dangerous_removes_only_dangerous_scoped",
+      "kind": "must",
+      "area": "clear",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "clearDangerousRemovesOnlyDangerousScoped",
+      "checks": "Clear only dangerous also removes dangerous scoped entries and keeps the rest."
+    },
+    {
+      "id": "scoped_approvals_survive_reload",
+      "kind": "must",
+      "area": "persistence",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "scopedApprovalsSurviveReload",
+      "checks": "Scoped approvals reload with the same ID, qualifiers and expiry."
+    },
+    {
+      "id": "legacy_file_loads_unchanged",
+      "kind": "must",
+      "area": "persistence",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "legacyFileLoadsUnchanged",
+      "checks": "A pre-feature scriptApproval.xml loads unchanged and the feature still works after it."
+    },
+    {
+      "id": "only_administrators_can_manage_scoped_approvals",
+      "kind": "must",
+      "area": "permissions",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "onlyAdministratorsCanManageScopedApprovals",
+      "checks": "Non-admins get 403 on every endpoint; approvedBy records the admin."
+    },
+    {
+      "id": "mutating_endpoints_need_post_and_crumb",
+      "kind": "must",
+      "area": "permissions",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "mutatingEndpointsNeedPostAndCrumb",
+      "checks": "A POST without a crumb gets 403, a GET on a mutating endpoint does nothing, and nothing is created."
+    },
+    {
+      "id": "approval_page_offers_scoped_form_and_lists_entries",
+      "kind": "must",
+      "area": "UI",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScopedSignatureApprovalTest",
+      "method": "approvalPageOffersScopedFormAndListsEntries",
+      "checks": "The page has the Approve with scope form (folders/groups/expiresAt) and lists entries with status, Revoke and Approve globally."
+    },
+    {
+      "id": "regression_script_approval_test",
+      "kind": "regression",
+      "area": "regression",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScriptApprovalTest",
+      "method": null,
+      "checks": "Existing approve, deny and clear flows on the approval page."
+    },
+    {
+      "id": "regression_script_approval_loading_test",
+      "kind": "regression",
+      "area": "regression",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScriptApprovalLoadingTest",
+      "method": null,
+      "checks": "Existing loading of scriptApproval.xml."
+    },
+    {
+      "id": "regression_script_approval_save_test",
+      "kind": "regression",
+      "area": "regression",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScriptApprovalSaveTest",
+      "method": null,
+      "checks": "Save counts on startup are unchanged."
+    },
+    {
+      "id": "regression_script_approval_note_test",
+      "kind": "regression",
+      "area": "regression",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.ScriptApprovalNoteTest",
+      "method": null,
+      "checks": "Approval notes in build logs."
+    },
+    {
+      "id": "regression_jcasc_test",
+      "kind": "regression",
+      "area": "regression",
+      "class": "org.jenkinsci.plugins.scriptsecurity.scripts.JcascTest",
+      "method": null,
+      "checks": "JCasC import and an exact export match (no new configurable attributes)."
+    },
+    {
+      "id": "regression_secure_groovy_script_test",
+      "kind": "regression",
+      "area": "regression",
+      "class": "org.jenkinsci.plugins.scriptsecurity.sandbox.groovy.SecureGroovyScriptTest",
+      "method": null,
+      "checks": "End-to-end sandbox behavior through GroovySandbox.enter."
+    },
+    {
+      "id": "regression_sandbox_interceptor_test",
+      "kind": "regression",
+      "area": "regression",
+      "class": "org.jenkinsci.plugins.scriptsecurity.sandbox.groovy.SandboxInterceptorTest",
+      "method": null,
+      "checks": "Whitelist dispatch is unchanged."
+    }
+  ]
+}
